@@ -387,6 +387,7 @@ body::before {
     width: 15px;
     height: 15px;
     flex-shrink: 0;
+    color: var(--oi-text-muted);
     transition: var(--transition-icon);
 }
 
@@ -394,6 +395,11 @@ body::before {
     background: var(--oi-hover-bg);
     color: var(--oi-text-primary);
     border-color: var(--oi-border-color-hover);
+}
+
+.glass-btn:hover svg,
+.glass-btn:hover i {
+    color: var(--oi-highlight-color);
 }
 
 .glass-btn:active {
@@ -449,12 +455,12 @@ body::before {
 
 .glass-btn.btn-primary-add svg,
 .glass-btn.btn-primary-add i {
-    color: var(--oi-text-primary);
+    color: var(--oi-text-muted);
 }
 
 .glass-btn.btn-primary-add:hover svg,
 .glass-btn.btn-primary-add:hover i {
-    color: var(--oi-text-primary);
+    color: var(--oi-highlight-color);
 }
 
 .glass-btn.icon-only {
@@ -559,7 +565,7 @@ body::before {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    transition: width 0.22s cubic-bezier(0.16, 1, 0.3, 1), flex-basis 0.22s ease, padding 0.22s ease, opacity 0.18s ease;
+    transition: none;
     overflow: hidden;
 }
 
@@ -945,6 +951,85 @@ body::before {
     background-color: var(--oi-bg-primary);
     position: relative;
     overflow: hidden;
+}
+
+.text-editor-carrier.monaco-ready .line-numbers-gutter,
+.text-editor-carrier.monaco-ready .code-textarea {
+    display: none;
+}
+
+.monaco-editor-container {
+    flex: 1 1 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+}
+
+/* Tymczasowe blokowanie animacji przy zmianie motywu */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+    transition: 0s !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+}
+
+.pane-header-right {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.pane-lang-select {
+    height: 22px;
+    padding: 0 0.4rem;
+    background: var(--oi-card-bg);
+    border: 1px solid var(--oi-border-color);
+    color: var(--oi-highlight);
+    font-family: inherit;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+    outline: none;
+}
+
+.pane-lang-select:hover,
+.pane-lang-select:focus {
+    border-color: var(--oi-highlight);
+}
+
+.pane-lang-select option {
+    background: var(--oi-bg-primary);
+    color: var(--oi-text-primary);
+}
+
+.pane-settings-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    background: transparent;
+    border: 1px solid var(--oi-border-color);
+    color: var(--oi-text-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.pane-settings-btn:hover {
+    color: var(--oi-highlight);
+    border-color: var(--oi-highlight);
+}
+
+.pane-settings-btn svg {
+    width: 12px;
+    height: 12px;
 }
 
 .line-numbers-gutter {

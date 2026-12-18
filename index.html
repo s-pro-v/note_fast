@@ -111,7 +111,7 @@
 
                 <!-- Przełącznik motywu -->
                 <div class="btn-bg">
-                    <button id="themeToggleBtn" class="glass-btn icon-only" title="Zmień motyw Light/Dark">
+                    <button id="themeToggleBtn" class="glass-btn icon-only" data-bound="1" title="Zmień motyw Light/Dark">
                         <i data-lucide="sun"></i>
                     </button>
                 </div>
@@ -226,11 +226,43 @@
                             <div class="workspace-pane editor-pane">
                                 <div class="pane-header">
                                     <span>// TEKST ŹRÓDŁOWY [SOURCE]</span>
-                                    <span id="languageBadge" class="pane-badge highlight">TEXT</span>
-                                    <span id="lineCountLabel" class="pane-badge">1 LINIA</span>
+                                    <div class="pane-header-right">
+                                        <select id="languageSelect" class="pane-lang-select" title="Język podświetlania składni (AUTO = wykrywanie automatyczne)">
+                                            <option value="auto">AUTO: TEXT</option>
+                                            <option value="plaintext">TEXT</option>
+                                            <option value="html">HTML</option>
+                                            <option value="css">CSS</option>
+                                            <option value="scss">SCSS</option>
+                                            <option value="javascript">JAVASCRIPT</option>
+                                            <option value="typescript">TYPESCRIPT</option>
+                                            <option value="json">JSON</option>
+                                            <option value="markdown">MARKDOWN</option>
+                                            <option value="python">PYTHON</option>
+                                            <option value="sql">SQL</option>
+                                            <option value="shell">SHELL / BASH</option>
+                                            <option value="powershell">POWERSHELL</option>
+                                            <option value="yaml">YAML</option>
+                                            <option value="xml">XML</option>
+                                            <option value="php">PHP</option>
+                                            <option value="csharp">C#</option>
+                                            <option value="cpp">C / C++</option>
+                                            <option value="java">JAVA</option>
+                                            <option value="go">GO</option>
+                                            <option value="rust">RUST</option>
+                                            <option value="dockerfile">DOCKERFILE</option>
+                                            <option value="ini">INI</option>
+                                        </select>
+                                        <span id="languageBadge" class="pane-badge highlight hidden">TEXT</span>
+                                        <span id="lineCountLabel" class="pane-badge">1 LINIA</span>
+                                        <button id="monacoSettingsBtn" type="button" class="pane-settings-btn"
+                                            title="Ustawienia Monaco Editor">
+                                            <i data-lucide="sliders-horizontal"></i>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="pane-body">
-                                    <div class="text-editor-carrier">
+                                    <div id="textEditorCarrier" class="text-editor-carrier">
+                                        <div id="monacoEditorContainer" class="monaco-editor-container hidden"></div>
                                         <div id="lineNumbersGutter" class="line-numbers-gutter">1</div>
                                         <textarea id="activeContentInput" class="code-textarea"
                                             placeholder="WPROWADŹ TEKST LUB KOD DOKUMENTU..."
@@ -500,6 +532,8 @@
 
     <div id="toastContainer" class="toast-container"></div>
 
+    <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/s-pro-v/kit-monaco@main/monaco-kit/monaco-kit.js"></script>
     <script src="app.js"></script>
 </body>
 

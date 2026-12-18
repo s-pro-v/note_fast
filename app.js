@@ -36,7 +36,10 @@ let currentFileSha = null;
 let currentViewMode = "split";
 let isSidebarCollapsed = false;
 let currentDetectedLang = "plaintext";
+let manualLanguageOverride = "auto";
 let notePendingDeletion = null;
+let monacoEditorInstance = null;
+let isSettingEditorValue = false;
 const diagLogs = [];
 
 // Konfiguracja GitHub z LocalStorage
@@ -67,12 +70,16 @@ const activeNoteDate = document.getElementById("activeNoteDate");
 const activeTitleInput = document.getElementById("activeTitleInput");
 const activeContentInput = document.getElementById("activeContentInput");
 const lineNumbersGutter = document.getElementById("lineNumbersGutter");
+const textEditorCarrier = document.getElementById("textEditorCarrier");
+const monacoEditorContainer = document.getElementById("monacoEditorContainer");
+const monacoSettingsBtn = document.getElementById("monacoSettingsBtn");
 const editorWorkspace = document.getElementById("editorWorkspace");
 const previewIframe = document.getElementById("previewIframe");
 const modeEditBtn = document.getElementById("modeEditBtn");
 const modeSplitBtn = document.getElementById("modeSplitBtn");
 const modePreviewBtn = document.getElementById("modePreviewBtn");
 const languageBadge = document.getElementById("languageBadge");
+const languageSelect = document.getElementById("languageSelect");
 const charCountLabel = document.getElementById("charCountLabel");
 const wordCountLabel = document.getElementById("wordCountLabel");
 const lineCountLabel = document.getElementById("lineCountLabel");
@@ -256,86 +263,332 @@ function updateLineNumbers() {
 }
 
 function getEditorContent() {
+    if (monacoEditorInstance) {
+        return monacoEditorInstance.getValue();
+    }
     return activeContentInput ? activeContentInput.value : "";
 }
 
 function setEditorContent(content) {
-    if (!activeContentInput) return;
-    activeContentInput.value = content || "";
-    updateLineNumbers();
-    updateEditorStats(content || "");
+    const val = content || "";
+    if (activeContentInput) {
+        activeContentInput.value = val;
+        updateLineNumbers();
+    }
+    if (monacoEditorInstance && monacoEditorInstance.getValue() !== val) {
+        isSettingEditorValue = true;
+        monacoEditorInstance.setValue(val);
+        isSettingEditorValue = false;
+    }
+    updateEditorStats(val);
 }
 
-function detectAndApplyLanguage(content) {
-    if (!content || !content.trim()) {
-        currentDetectedLang = "plaintext";
-        if (languageBadge) languageBadge.textContent = "TEXT";
-        return "plaintext";
+function registerMonacoWithKit(editor) {
+    const savedTheme = root.getAttribute("theme") || localStorage.getItem("fastnote_theme") || "dark";
+    localStorage.setItem("cyber-refactor-theme", savedTheme);
+
+    const attach = () => {
+        if (!window.MonacoEditorSettings) return false;
+        window.MonacoEditorSettings.init(editor);
+        if (typeof window.MonacoEditorSettings.applySettings === "function") {
+            window.MonacoEditorSettings.applySettings();
+        }
+        if (typeof window.MonacoEditorSettings.applyTheme === "function") {
+            window.MonacoEditorSettings.applyTheme(savedTheme, true);
+        }
+        return true;
+    };
+
+    if (!attach()) {
+        let attempts = 0;
+        const timer = setInterval(() => {
+            attempts++;
+            if (attach() || attempts >= 50) {
+                clearInterval(timer);
+            }
+        }, 100);
+    }
+}
+
+function initMonacoEditor() {
+    if (!monacoEditorContainer || typeof window.require !== "function") {
+        addDiagLog("[MONACO]: Loader niedostępny — używam natywnego edytora tekstowego.", "warn");
+        return;
     }
 
-    const trimmed = content.trim();
-    let detected = null;
+    window.require.config({
+        paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" }
+    });
 
+    window.require(["vs/editor/editor.main"], () => {
+        if (monacoEditorInstance) return;
+
+        const initialContent = activeContentInput ? activeContentInput.value : "";
+        const isDark = (root.getAttribute("theme") || "dark") === "dark";
+        const kitOptions =
+            window.MonacoEditorSettings && typeof window.MonacoEditorSettings.getEditorOptions === "function"
+                ? window.MonacoEditorSettings.getEditorOptions()
+                : {};
+
+        monacoEditorContainer.classList.remove("hidden");
+        textEditorCarrier?.classList.add("monaco-ready");
+
+        monacoEditorInstance = window.monaco.editor.create(monacoEditorContainer, {
+            ...kitOptions,
+            value: initialContent,
+            language: currentDetectedLang || "plaintext",
+            theme: kitOptions.theme || (isDark ? "vs-dark" : "vs"),
+            automaticLayout: true,
+            padding: { top: 8, bottom: 8 }
+        });
+
+        monacoEditorInstance.onDidChangeModelContent(() => {
+            if (isSettingEditorValue) return;
+            handleEditorContentChange();
+        });
+
+        registerMonacoWithKit(monacoEditorInstance);
+        addDiagLog("[MONACO]: Edytor Monaco + monaco-kit zainicjalizowany.", "ok");
+    }, (err) => {
+        addDiagLog(`[MONACO]: Błąd ładowania: ${err?.message || err}`, "error");
+    });
+}
+
+const TITLE_EXT_LANG_MAP = {
+    html: "html",
+    htm: "html",
+    css: "css",
+    scss: "scss",
+    sass: "scss",
+    less: "css",
+    js: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    jsx: "javascript",
+    ts: "typescript",
+    tsx: "typescript",
+    json: "json",
+    jsonc: "json",
+    md: "markdown",
+    markdown: "markdown",
+    py: "python",
+    sql: "sql",
+    sh: "shell",
+    bash: "shell",
+    zsh: "shell",
+    ps1: "powershell",
+    psm1: "powershell",
+    yml: "yaml",
+    yaml: "yaml",
+    xml: "xml",
+    svg: "xml",
+    php: "php",
+    cs: "csharp",
+    c: "cpp",
+    h: "cpp",
+    cpp: "cpp",
+    hpp: "cpp",
+    cc: "cpp",
+    java: "java",
+    go: "go",
+    rs: "rust",
+    dockerfile: "dockerfile",
+    ini: "ini",
+    cfg: "ini",
+    env: "ini",
+    txt: "plaintext"
+};
+
+function detectLanguageFromTitle(title) {
+    if (!title) return null;
+    const clean = title.trim().toLowerCase();
+    if (clean === "dockerfile" || clean.endsWith("/dockerfile")) return "dockerfile";
+    const match = clean.match(/\.([a-z0-9]+)$/);
+    if (match && TITLE_EXT_LANG_MAP[match[1]]) {
+        return TITLE_EXT_LANG_MAP[match[1]];
+    }
+    return null;
+}
+
+function detectLanguageFromContent(content) {
+    if (!content || !content.trim()) return "plaintext";
+    const trimmed = content.trim();
+
+    // 1. JSON
     if (
         (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
         (trimmed.startsWith("[") && trimmed.endsWith("]"))
     ) {
         try {
             JSON.parse(trimmed);
-            detected = "json";
+            return "json";
         } catch {
-            // niepoprawny json
+            // niepoprawny JSON
         }
     }
 
-    if (!detected) {
-        if (
-            /^<!DOCTYPE html>/i.test(trimmed) ||
-            /<html[\s>]/i.test(trimmed) ||
-            /<(div|span|p|a|ul|ol|li|table|head|body|script|link|meta)[\s>]/i.test(trimmed)
-        ) {
-            detected = "html";
-        }
+    // 2. Shebang (Shell / Python / Node / PowerShell)
+    if (/^#!\/.*(bash|sh|zsh)\b/i.test(trimmed)) return "shell";
+    if (/^#!\/.*python/i.test(trimmed)) return "python";
+    if (/^#!\/.*node/i.test(trimmed)) return "javascript";
+    if (/^#!\/.*pwsh/i.test(trimmed)) return "powershell";
+
+    // 2.5. UserScript (Tampermonkey / Greasemonkey)
+    if (/\/\/\s*==UserScript==/i.test(trimmed)) return "javascript";
+
+    // 3. PHP
+    if (/^<\?php\b/i.test(trimmed) || /<\?php\s/i.test(trimmed)) return "php";
+
+    // 4. HTML / XML
+    if (
+        /^<!DOCTYPE\s+html>/i.test(trimmed) ||
+        /<html[\s>]/i.test(trimmed) ||
+        /<(div|span|p|a|ul|ol|li|table|head|body|script|style|link|meta|section|header|footer|main|button|input|form)[\s>]/i.test(trimmed)
+    ) {
+        return "html";
+    }
+    if (/^<\?xml\b/i.test(trimmed) || (/^<([a-zA-Z_][\w:-]*)(?:\s[^>]*)?>[\s\S]*<\/\1>$/.test(trimmed))) {
+        return "xml";
     }
 
-    if (!detected) {
-        if (
-            /(@import|@media|@keyframes|:root)\s*[\{\(]/i.test(trimmed) ||
-            (/([.#]?[a-z0-9_\-:\s,]+)\s*\{[\s\S]*?:[\s\S]*?\}/i.test(trimmed) && !trimmed.includes("function"))
-        ) {
-            detected = "css";
-        }
+    // 5. Dockerfile
+    if (/^\s*(FROM|RUN|CMD|ENTRYPOINT|WORKDIR|COPY|EXPOSE)\s+/m.test(trimmed) && /^\s*FROM\s+\S+/m.test(trimmed)) {
+        return "dockerfile";
     }
 
-    if (!detected) {
-        if (
-            /(const|let|var)\s+[a-zA-Z0-9_$]+\s*=/i.test(trimmed) ||
-            /function\s*[a-zA-Z0-9_$]*\s*\(/i.test(trimmed) ||
-            /=>\s*\{/i.test(trimmed) ||
-            /console\.(log|warn|error)\(/i.test(trimmed)
-        ) {
-            detected = "javascript";
-        }
+    // 6. SQL
+    if (
+        /^\s*(SELECT|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|CREATE\s+(TABLE|DATABASE|INDEX|VIEW)|ALTER\s+TABLE|DROP\s+TABLE|WITH\s+\w+\s+AS)\b/im.test(trimmed) &&
+        /\b(FROM|WHERE|JOIN|VALUES|INTO|TABLE|GROUP\s+BY|ORDER\s+BY)\b/i.test(trimmed)
+    ) {
+        return "sql";
     }
 
-    if (!detected) {
-        if (
-            /^#{1,6}\s+\S+/m.test(trimmed) ||
-            /```[\s\S]*?```/m.test(trimmed) ||
-            /^\s*[\*\-]\s+\S+/m.test(trimmed) ||
-            /^\s*\d+\.\s+\S+/m.test(trimmed) ||
-            /\[.+?\]\(https?:\/\/.+?\)/.test(trimmed) ||
-            /^>\s+\S+/m.test(trimmed)
-        ) {
-            detected = "markdown";
-        }
+    // 7. Python
+    if (
+        /^\s*(def\s+\w+\s*\(|class\s+\w+(\s*\([^)]*\))?\s*:|from\s+[\w.]+\s+import\s+|import\s+[\w.]+|if\s+__name__\s*==\s*['"]__main__['"]\s*:)/m.test(trimmed) &&
+        !trimmed.includes("{")
+    ) {
+        return "python";
     }
 
-    currentDetectedLang = detected || "plaintext";
+    // 8. Rust
+    if (/\bfn\s+\w+\s*\(/.test(trimmed) && (/\blet\s+mut\b/.test(trimmed) || /\bprintln!\s*\(/.test(trimmed) || /->\s*\w+/.test(trimmed))) {
+        return "rust";
+    }
+
+    // 9. Go
+    if (/^\s*package\s+\w+/m.test(trimmed) && /\bfunc\s+(\(\w+\s+\*?\w+\)\s+)?\w+\s*\(/.test(trimmed)) {
+        return "go";
+    }
+
+    // 10. C# / Java / C++
+    if (/^\s*using\s+System(\.[\w.]+)?;/m.test(trimmed) || /\bnamespace\s+[\w.]+\s*\{/.test(trimmed)) {
+        return "csharp";
+    }
+    if (/^\s*public\s+(class|interface|enum)\s+\w+/m.test(trimmed) && /\bSystem\.out\.println\b|\bpublic\s+static\s+void\s+main\b/.test(trimmed)) {
+        return "java";
+    }
+    if (/^\s*#include\s*[<"][^>"]+[>"]/m.test(trimmed) || /\bstd::\w+/.test(trimmed)) {
+        return "cpp";
+    }
+
+    // 11. TypeScript
+    if (
+        /\b(interface|type)\s+[A-Z]\w*\s*(=|\{)/.test(trimmed) ||
+        /:\s*(string|number|boolean|any|unknown|void|Record<|Array<)\b/.test(trimmed) ||
+        /\benum\s+\w+\s*\{/.test(trimmed)
+    ) {
+        return "typescript";
+    }
+
+    // 12. JavaScript
+    if (
+        /\b(const|let|var)\s+[a-zA-Z0-9_$]+\s*=/.test(trimmed) ||
+        /\bfunction\s*[a-zA-Z0-9_$]*\s*\(/.test(trimmed) ||
+        /=>\s*\{/.test(trimmed) ||
+        /\b(console\.(log|warn|error)|document\.(getElementById|querySelector)|export\s+(default|const|function)|import\s+.+\s+from\s+['"])/.test(trimmed)
+    ) {
+        return "javascript";
+    }
+
+    // 13. SCSS / CSS
+    if (/^\s*\$[\w-]+\s*:/m.test(trimmed) || /@(mixin|include|extend)\b/.test(trimmed)) {
+        return "scss";
+    }
+    if (
+        /(@import|@media|@keyframes|:root)\s*[\{\(]/i.test(trimmed) ||
+        (/([.#]?[a-z0-9_\-:\s,>~+*]+)\s*\{[\s\S]*?[a-z-]+\s*:\s*[^;{}]+;/i.test(trimmed) && !/\bfunction\b/.test(trimmed))
+    ) {
+        return "css";
+    }
+
+    // 14. PowerShell
+    if (/\b(Get|Set|New|Remove|Invoke|Write|Select|Where|ForEach)-[A-Z]\w+\b/.test(trimmed) || /\$env:\w+|\$LASTEXITCODE/.test(trimmed)) {
+        return "powershell";
+    }
+
+    // 15. Shell / Bash
+    if (/^\s*(export\s+\w+=|sudo\s+|apt(-get)?\s+|npm\s+|git\s+|curl\s+|chmod\s+|echo\s+)/m.test(trimmed)) {
+        return "shell";
+    }
+
+    // 16. YAML
+    if (/^---\s*$/m.test(trimmed) || (/^[a-zA-Z0-9_-]+:\s*(\S.*)?$/m.test(trimmed) && /^\s{2,}[a-zA-Z0-9_-]+:\s+/m.test(trimmed))) {
+        return "yaml";
+    }
+
+    // 17. INI
+    if (/^\[[a-zA-Z0-9_.\s-]+\]\s*$/m.test(trimmed) && /^[a-zA-Z0-9_.-]+\s*=\s*.+$/m.test(trimmed)) {
+        return "ini";
+    }
+
+    // 18. Markdown
+    if (
+        /^#{1,6}\s+\S+/m.test(trimmed) ||
+        /```[\s\S]*?```/m.test(trimmed) ||
+        /^\s*[\*\-]\s+\S+/m.test(trimmed) ||
+        /^\s*\d+\.\s+\S+/m.test(trimmed) ||
+        /\[.+?\]\(https?:\/\/.+?\)/.test(trimmed) ||
+        /^>\s+\S+/m.test(trimmed)
+    ) {
+        return "markdown";
+    }
+
+    return "plaintext";
+}
+
+function applyLanguageToEditor(lang) {
+    currentDetectedLang = lang || "plaintext";
+    const displayLabel = currentDetectedLang === "plaintext" ? "TEXT" : currentDetectedLang.toUpperCase();
+
     if (languageBadge) {
-        languageBadge.textContent = currentDetectedLang === "plaintext" ? "TEXT" : currentDetectedLang.toUpperCase();
+        languageBadge.textContent = displayLabel;
+    }
+    if (languageSelect) {
+        const autoOption = languageSelect.querySelector('option[value="auto"]');
+        if (autoOption) {
+            autoOption.textContent = `AUTO: ${displayLabel}`;
+        }
+        languageSelect.value = manualLanguageOverride === "auto" ? "auto" : currentDetectedLang;
+    }
+    if (monacoEditorInstance && window.monaco) {
+        const model = monacoEditorInstance.getModel();
+        if (model && model.getLanguageId() !== currentDetectedLang) {
+            window.monaco.editor.setModelLanguage(model, currentDetectedLang);
+        }
     }
     return currentDetectedLang;
+}
+
+function detectAndApplyLanguage(content) {
+    if (manualLanguageOverride && manualLanguageOverride !== "auto") {
+        return applyLanguageToEditor(manualLanguageOverride);
+    }
+
+    const title = activeTitleInput ? activeTitleInput.value : "";
+    const detected = detectLanguageFromTitle(title) || detectLanguageFromContent(content);
+    return applyLanguageToEditor(detected);
 }
 
 function handleEditorContentChange() {
@@ -457,6 +710,9 @@ function setViewMode(mode) {
 
     if (mode === "split" || mode === "preview") {
         renderActivePreview();
+    }
+    if (monacoEditorInstance) {
+        requestAnimationFrame(() => monacoEditorInstance.layout());
     }
 }
 
@@ -616,11 +872,234 @@ function parseAndRenderContent(text) {
     return html;
 }
 
+function isUserScriptContent(text) {
+    return /\/\/\s*==UserScript==/i.test(text || "");
+}
+
+function parseUserScriptMeta(text) {
+    const meta = {};
+    const match = (text || "").match(/\/\/\s*==UserScript==([\s\S]*?)\/\/\s*==\/UserScript==/i);
+    if (!match) return meta;
+    const lines = match[1].split("\n");
+    for (const line of lines) {
+        const m = line.match(/\/\/\s*@([a-zA-Z0-9_-]+)\s+(.+)/);
+        if (m) {
+            const key = m[1].trim();
+            const val = m[2].trim();
+            if (meta[key]) {
+                meta[key] = Array.isArray(meta[key]) ? [...meta[key], val] : [meta[key], val];
+            } else {
+                meta[key] = val;
+            }
+        }
+    }
+    return meta;
+}
+
+function buildUserScriptPreviewDocument(code, currentTheme) {
+    const meta = parseUserScriptMeta(code);
+    const name = escapeHtml(meta.name || "UserScript");
+    const version = escapeHtml(meta.version || "-");
+    const matches = Array.isArray(meta.match)
+        ? meta.match
+        : meta.match
+            ? [meta.match]
+            : Array.isArray(meta.include)
+                ? meta.include
+                : meta.include
+                    ? [meta.include]
+                    : [];
+    const matchListHtml = matches.length
+        ? matches.map((m) => `<div>• ${escapeHtml(m)}</div>`).join("")
+        : "<div>• (brak @match)</div>";
+    const desc = meta.description ? `<div class="us-meta-row"><span>OPIS:</span> ${escapeHtml(meta.description)}</div>` : "";
+    const safeCodeJson = JSON.stringify(code).replace(/<\/script/gi, "<\\/script");
+
+    return `<!DOCTYPE html>
+<html lang="pl" theme="${currentTheme}">
+<head>
+  <meta charset="UTF-8">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --oi-bg: ${currentTheme === "dark" ? "#1e1e1e" : "#ffffff"};
+      --oi-fg: ${currentTheme === "dark" ? "#e0e0e0" : "#212529"};
+      --oi-border: ${currentTheme === "dark" ? "#2a2a2a" : "#dee2e6"};
+      --oi-card: ${currentTheme === "dark" ? "#252526" : "#f0f0f0"};
+      --oi-highlight: #f36c00;
+      --oi-muted: ${currentTheme === "dark" ? "#858585" : "#6c757d"};
+      --oi-danger: #dc3545;
+      --oi-warning: #ffc107;
+    }
+    body {
+      margin: 0;
+      padding: 12px 14px;
+      background-color: var(--oi-bg);
+      color: var(--oi-fg);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    #__us_fallback_info {
+      display: none;
+      border: 1px solid var(--oi-border);
+      background: var(--oi-card);
+      padding: 12px 14px;
+    }
+    #__us_fallback_info.visible {
+      display: block;
+    }
+    .us-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px dashed var(--oi-border);
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      color: var(--oi-highlight);
+      font-weight: 700;
+    }
+    .us-status {
+      padding: 6px 8px;
+      margin-bottom: 10px;
+      border-left: 3px solid var(--oi-warning);
+      background: rgba(255, 193, 7, 0.08);
+      color: var(--oi-fg);
+      font-size: 11.5px;
+    }
+    .us-status.is-error {
+      border-left-color: var(--oi-danger);
+      background: rgba(220, 53, 69, 0.1);
+    }
+    .us-meta-row {
+      margin-bottom: 6px;
+      color: var(--oi-muted);
+      font-size: 11px;
+    }
+    .us-meta-row span {
+      color: var(--oi-fg);
+      font-weight: 700;
+    }
+    .us-matches {
+      margin-top: 4px;
+      padding-left: 6px;
+      color: var(--oi-muted);
+      font-size: 10.5px;
+    }
+  </style>
+</head>
+<body>
+  <div id="__us_fallback_info" data-us-internal="1">
+    <div class="us-header">
+      <span>// USERSCRIPT SANDBOX [PODGLĄD]</span>
+      <span>v${version}</span>
+    </div>
+    <div id="__us_status_box" class="us-status">
+      [INFO] Skrypt <b>${name}</b> nie wygenerował żadnego widocznego elementu DOM w izolowanym podglądzie (prawdopodobnie działa w tle lub wymaga konkretnej strony z <code>@match</code>).
+    </div>
+    <div class="us-meta-row"><span>NAZWA:</span> ${name}</div>
+    ${desc}
+    <div class="us-meta-row"><span>ZAKRES (@match):</span>
+      <div class="us-matches">${matchListHtml}</div>
+    </div>
+  </div>
+
+  <script data-us-internal="1">
+    (function () {
+      const store = {};
+      window.unsafeWindow = window;
+      window.GM_info = { script: { name: ${JSON.stringify(meta.name || "UserScript")}, version: ${JSON.stringify(meta.version || "")} } };
+      window.GM_addStyle = function (css) {
+        const s = document.createElement("style");
+        s.textContent = String(css || "");
+        document.head.appendChild(s);
+        return s;
+      };
+      window.GM_getValue = function (k, def) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : def; };
+      window.GM_setValue = function (k, v) { store[k] = v; };
+      window.GM_deleteValue = function (k) { delete store[k]; };
+      window.GM_listValues = function () { return Object.keys(store); };
+      window.GM_registerMenuCommand = function () { return 0; };
+      window.GM_notification = function () {};
+      window.GM_setClipboard = function (t) { navigator.clipboard && navigator.clipboard.writeText(String(t || "")).catch(function(){}); };
+      window.GM = {
+        info: window.GM_info,
+        addStyle: window.GM_addStyle,
+        getValue: function (k, d) { return Promise.resolve(window.GM_getValue(k, d)); },
+        setValue: function (k, v) { window.GM_setValue(k, v); return Promise.resolve(); },
+        deleteValue: function (k) { window.GM_deleteValue(k); return Promise.resolve(); },
+        listValues: function () { return Promise.resolve(window.GM_listValues()); }
+      };
+
+      const fallbackEl = document.getElementById("__us_fallback_info");
+      const statusBox = document.getElementById("__us_status_box");
+      let runtimeError = null;
+
+      function hasRenderedElements() {
+        const children = Array.from(document.body.children).filter(function (el) {
+          return !el.hasAttribute("data-us-internal") && el.tagName !== "SCRIPT" && el.tagName !== "STYLE";
+        });
+        if (children.length === 0) return false;
+        return children.some(function (el) {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 || rect.height > 0 || (el.textContent && el.textContent.trim().length > 0);
+        });
+      }
+
+      function updateFallbackVisibility() {
+        if (hasRenderedElements()) {
+          fallbackEl.classList.remove("visible");
+        } else {
+          if (runtimeError) {
+            statusBox.classList.add("is-error");
+            statusBox.innerHTML = "[BŁĄD SANDBOXA] Nie udało się załadować elementu UserScript: <b>" +
+              String(runtimeError).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</b>";
+          }
+          fallbackEl.classList.add("visible");
+        }
+      }
+
+      window.addEventListener("error", function (e) {
+        if (!runtimeError) runtimeError = e.message || "Nieznany błąd skryptu";
+      });
+
+      try {
+        const userCode = ${safeCodeJson};
+        (new Function(userCode))();
+      } catch (err) {
+        runtimeError = err && err.message ? err.message : String(err);
+      }
+
+      setTimeout(updateFallbackVisibility, 120);
+      setTimeout(updateFallbackVisibility, 500);
+
+      const observer = new MutationObserver(function () {
+        if (hasRenderedElements()) {
+          fallbackEl.classList.remove("visible");
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    })();
+  <\/script>
+</body>
+</html>`;
+}
+
 function renderActivePreview() {
     if (!previewIframe) return;
     const content = getEditorContent();
-    const parsedBody = parseAndRenderContent(content);
     const currentTheme = root.getAttribute("theme") || "dark";
+
+    if (isUserScriptContent(content)) {
+        previewIframe.srcdoc = buildUserScriptPreviewDocument(content, currentTheme);
+        return;
+    }
+
+    const parsedBody = parseAndRenderContent(content);
 
     const isolatedDocument = `
     <!DOCTYPE html>
@@ -909,6 +1388,7 @@ function selectNote(id) {
     activeNoteId.textContent = note.id;
     activeNoteDate.textContent = formatDate(note.date);
     activeTitleInput.value = note.title || "";
+    manualLanguageOverride = "auto";
 
     setEditorContent(note.content || "");
     detectAndApplyLanguage(note.content || "");
@@ -929,6 +1409,7 @@ function updateActiveTitle() {
     if (!note) return;
 
     note.title = activeTitleInput.value;
+    detectAndApplyLanguage(getEditorContent());
     saveStatusIndicator.textContent = `ZAPISANO (${new Date().toLocaleTimeString()})`;
     saveNotesToLocalStorage();
     renderNotesList();
@@ -1131,7 +1612,28 @@ activeContentInput.addEventListener("scroll", () => {
     }
 });
 
-toggleSidebarBtn?.addEventListener("click", () => toggleSidebar());
+languageSelect?.addEventListener("change", (e) => {
+    manualLanguageOverride = e.target.value || "auto";
+    detectAndApplyLanguage(getEditorContent());
+    if (currentViewMode === "split" || currentViewMode === "preview") {
+        renderActivePreview();
+    }
+});
+
+monacoSettingsBtn?.addEventListener("click", () => {
+    if (window.MonacoEditorSettings && typeof window.MonacoEditorSettings.showSettings === "function") {
+        window.MonacoEditorSettings.showSettings();
+    } else {
+        showToast("Panel ustawień Monaco jeszcze się ładuje...", "warn");
+    }
+});
+
+toggleSidebarBtn?.addEventListener("click", () => {
+    toggleSidebar();
+    if (monacoEditorInstance) {
+        requestAnimationFrame(() => monacoEditorInstance.layout());
+    }
+});
 document.getElementById("sidebarBackdrop")?.addEventListener("click", () => toggleSidebar(true));
 
 modeEditBtn?.addEventListener("click", () => setViewMode("edit"));
@@ -1380,17 +1882,32 @@ document.querySelectorAll(".modal-close-btn, .modal-overlay").forEach((el) => {
     el.addEventListener("click", closeAllModals);
 });
 
-// Przełącznik motywu
+// Przełącznik motywu z tymczasową blokadą animacji
 themeToggleBtn.addEventListener("click", () => {
+    root.classList.add("theme-switching");
+
     const isDark = root.getAttribute("theme") === "dark";
     const newTheme = isDark ? "light" : "dark";
     root.setAttribute("theme", newTheme);
     localStorage.setItem("fastnote_theme", newTheme);
+    localStorage.setItem("cyber-refactor-theme", newTheme);
+
+    if (window.MonacoEditorSettings && typeof window.MonacoEditorSettings.applyTheme === "function") {
+        window.MonacoEditorSettings.applyTheme(newTheme, true);
+    } else if (window.monaco?.editor) {
+        window.monaco.editor.setTheme(newTheme === "light" ? "vs" : "vs-dark");
+    }
 
     themeToggleBtn.innerHTML = `<i data-lucide="${isDark ? 'moon' : 'sun'}"></i>`;
     lucide.createIcons();
 
     renderActivePreview();
+
+    // Wymuszenie reflow i zdjęcie blokady tranzycji po minimalnym opóźnieniu
+    window.getComputedStyle(root).cssText;
+    setTimeout(() => {
+        root.classList.remove("theme-switching");
+    }, 50);
 });
 
 // Skróty klawiszowe
@@ -1422,6 +1939,7 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("DOMContentLoaded", () => {
     try {
         const savedTheme = localStorage.getItem("fastnote_theme") || "dark";
+        localStorage.setItem("cyber-refactor-theme", savedTheme);
         root.setAttribute("theme", savedTheme);
         themeToggleBtn.innerHTML = `<i data-lucide="${savedTheme === 'dark' ? 'sun' : 'moon'}"></i>`;
 
@@ -1457,6 +1975,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (window.innerWidth <= 768) {
             toggleSidebar(true);
         }
+        initMonacoEditor();
         addDiagLog("FastNote Industrial Technocracy Text Studio zainicjalizowany.");
     } catch (err) {
         console.error(err);
